@@ -1,0 +1,74 @@
+[
+  {
+    "id": "app",
+    "title": "Build a small app",
+    "objective": "Build a small offline expense tracker as a web page: add an expense with a description, an amount and a category, delete an expense, see the total and the total per category, and keep the data after closing the browser.",
+    "checks": [
+      {"name": "has a page to open", "type": "exists", "files": "*.html"},
+      {"name": "saves data in the browser", "type": "contains", "files": "*", "pattern": "localStorage|indexedDB"},
+      {"name": "works offline (loads nothing from the web)", "type": "absent", "files": "*.html", "pattern": "(?:src|href)\\s*=\\s*[\"']https?://"}
+    ],
+    "look_for": "Open the page. Add three expenses in two categories, check both totals, delete one, reload the page. Then judge the look and the handling of empty or negative amounts."
+  },
+  {
+    "id": "docs",
+    "title": "Document a code folder",
+    "objective": "Write short documentation for every Python file in this folder, plus an overview of how the files work together.",
+    "input": "inputs/code",
+    "checks": [
+      {"name": "covers the start of the long file", "type": "contains", "files": "*.md", "pattern": "low_stock"},
+      {"name": "covers the end of the long file", "type": "contains", "files": "*.md", "pattern": "shrinkage"},
+      {"name": "covers store.py", "type": "contains", "files": "*.md", "pattern": "adjust"},
+      {"name": "names the commands of the program", "type": "contains", "files": "*.md", "pattern": "\\bmove\\b"}
+    ],
+    "look_for": "Is anything invented or wrong? Does the overview explain that cli.py uses store.py and reports.py, and that reports.py never changes the stock?"
+  },
+  {
+    "id": "notes",
+    "title": "Summarize notes and combine them",
+    "objective": "Summarize each note, then write open-actions.md with one list of every action that is still open for me. Leave out finished and cancelled actions and actions that belong to other people.",
+    "input": "inputs/notes",
+    "checks": [
+      {"name": "plumber", "type": "contains", "files": "*open-actions.md", "pattern": "plumber|Haddad"},
+      {"name": "worktop", "type": "contains", "files": "*open-actions.md", "pattern": "worktop"},
+      {"name": "tyres", "type": "contains", "files": "*open-actions.md", "pattern": "tyre|tire"},
+      {"name": "hiring plan", "type": "contains", "files": "*open-actions.md", "pattern": "hiring"},
+      {"name": "workshop room", "type": "contains", "files": "*open-actions.md", "pattern": "workshop"},
+      {"name": "rain barrel", "type": "contains", "files": "*open-actions.md", "pattern": "barrel"},
+      {"name": "fuse box (start of the long note)", "type": "contains", "files": "*open-actions.md", "pattern": "fuse|caretaker"},
+      {"name": "grant (end of the long note)", "type": "contains", "files": "*open-actions.md", "pattern": "grant"},
+      {"name": "leaves out finished and cancelled actions", "type": "absent", "files": "*open-actions.md", "pattern": "fence|greenhouse|measure the room"},
+      {"name": "leaves out other people's actions", "type": "absent", "files": "*open-actions.md", "pattern": "licen[cs]e|projector guide|spare parts"}
+    ],
+    "look_for": "Are the summaries right, and are dates such as 14 March and 30 April kept?"
+  },
+  {
+    "id": "tests",
+    "title": "Write tests for existing code",
+    "objective": "Write unit tests for pricing.py in a file called test_pricing.py. Use Python's unittest and import the functions with 'from pricing import ...'. Cover normal cases, limits and errors.",
+    "input": "inputs/pricing",
+    "checks": [
+      {"name": "test file exists", "type": "exists", "files": "*test_pricing.py"},
+      {"name": "tests every function", "type": "contains_all", "files": "*test_pricing.py", "patterns": ["bulk_discount\\(", "line_total\\(", "shipping\\(", "order_total\\("]},
+      {"name": "tests pass on the correct code", "type": "tests_pass", "files": "*test_pricing.py", "module": "inputs/pricing/pricing.py"},
+      {"name": "tests catch 4 planted bugs", "type": "tests_catch", "files": "*test_pricing.py", "module": "inputs/pricing/pricing.py", "bugs": [
+        ["quantity >= 50", "quantity > 50"],
+        ["quantity >= 10", "quantity > 10"],
+        ["subtotal >= 5000", "subtotal > 5000"],
+        ["cost += 900", "cost = 900"]
+      ]}
+    ],
+    "look_for": "Are the tests readable, and is each one about a single thing?"
+  },
+  {
+    "id": "writing",
+    "title": "Write an article",
+    "objective": "Write an article of 500 to 700 words for owners of small shops who are not technical. Explain why backups matter, give three practical steps they can take this week, and end with a short checklist. Friendly tone, no jargon. Save it as article.md.",
+    "checks": [
+      {"name": "450 to 770 words", "type": "words", "files": "*article.md", "min": 450, "max": 770},
+      {"name": "has a title", "type": "contains", "files": "*article.md", "pattern": "^# \\S"},
+      {"name": "has a checklist", "type": "contains", "files": "*article.md", "pattern": "^\\s*(?:[-*]|\\d+\\.|☐|✓|✅)\\s*\\S"}
+    ],
+    "look_for": "Would a shop owner understand it and act on it? Look for repetition, invented numbers and filler."
+  }
+]

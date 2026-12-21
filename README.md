@@ -36,6 +36,7 @@ Cloud planner: `gemini-3.8-flash` (measured before the switch to OpenRouter; any
 - `llm.py` — Shared provider-agnostic client: provider presets, worker pool config, usage/cost accounting and budgets.
 - `checks.py` — Built-in verification (JS/Python syntax, HTML structure, CSS braces, JSON, JS↔HTML ID cross-check incl. `querySelector`) plus pluggable command checks from config. Missing checkers are reported as *skipped*, never silently passed.
 - `localrelay.example.json` — Example config: cloud provider/model, local worker pool, budget, extra checks.
+- `evals/` — Five varied jobs with sample files and pass criteria, and the runner that scores them.
 - `tests/` — End-to-end tests against a fake server: `python -m unittest discover tests`.
 
 ## Quick Start
@@ -86,6 +87,14 @@ python hybrid_benchmark.py \
   --cloud-model z-ai/glm-5.3-flash
 ```
 Results go to `out-benchmark/benchmark_report.md` and `benchmark_results.json`.
+
+## Test on varied jobs
+
+Changes are judged on a fixed set of five different jobs (an app, code documentation, combining notes, unit tests, an article), not on one example. Each job runs through `relay.py` and as one plain cloud prompt, so the report shows whether the relay really saves tokens and what it costs in quality and time.
+```bash
+python evals/run.py --output out-evals
+```
+It writes `report.md`, and running it again continues where it stopped. Add `--run-generated-tests` to execute the unit tests the models wrote. Jobs and pass criteria are in `evals/jobs.json`.
 
 ## Parallel and multi-machine workers
 
