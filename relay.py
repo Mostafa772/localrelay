@@ -366,6 +366,26 @@ def run_plan(
 
 REVIEW_MAX_CHARS = 60000
 FILE_BLOCK = re.compile(r"^=== FILE: (.+?) ===\s*\n(.*?)\n=== END FILE ===", re.M | re.S)
+EDIT_BLOCK = re.compile(
+    r"^=== EDIT: (.+?) ===\s*\n<<<<<<< SEARCH\n(.*?)\n?=======\n(.*?)\n?>>>>>>> REPLACE", re.M | re.S
+)
+
+
+def apply_edit(text: str, search: str, replace: str) -> str | None:
+    """Apply one search/replace edit. Exact match first, then a whitespace-tolerant line match."""
+    if search and search in text:
+        return text.replace(search, replace, 1)
+    if not search.strip():
+        return None
+    s_lines = [ln.strip() for ln in search.strip().splitlines()]
+    t_lines = text.splitlines()
+    n = len(s_lines)
+    for i in range(len(t_lines) - n + 1):
+        if [ln.strip() for ln in t_lines[i:i + n]] == s_lines:
+            indent = t_lines[i][: len(t_lines[i]) - len(t_lines[i].lstrip())]
+            new = [indent + ln if ln.strip() else ln for ln in replace.strip("\n").splitlines()]
+            return "\n".join(t_lines[:i] + new + t_lines[i + n:]) + ("\n" if text.endswith("\n") else "")
+    return None
 
 
 def review_bundle(
@@ -410,9 +430,13 @@ def review_bundle(
         f"Shared contract:\n{json.dumps(plan.get('contract', {}), ensure_ascii=False)}\n\n"
         f"Per-file requirements:\n{reqs}\n\n"
         f"Files:\n{bundle}\n\n"
-        "Return ONLY the files you changed, each complete, in exactly this format:\n"
-        "=== FILE: path ===\n<full file content>\n=== END FILE ===\n"
-        "If everything is already correct and polished, return exactly: NO CHANGES"
+        "Return ONLY targeted edits for real bugs and clearly missing polish. Do not restyle or rewrite code that "
+        "already works: the goal is to keep the junior model's work and change as little as possible.\n"
+        "Use this exact format, one block per change (SEARCH must copy existing lines exactly):\n"
+        "=== EDIT: path ===\n<<<<<<< SEARCH\n<existing lines>\n=======\n<replacement lines>\n>>>>>>> REPLACE\n\n"
+        "Only if a file is broken beyond small fixes, send it whole instead:\n"
+        "=== FILE: path ===\n<full file content>\n=== END FILE ===\n\n"
+        "If everything is already correct, return exactly: NO CHANGES"
     )
     log(f"[{label}] Final review of {len(files)} files with {cloud.name}:{cloud.model} ...", log_file)
     try:
@@ -428,15 +452,28 @@ def review_bundle(
     if u.get("finish_reason") == "length":
         log(f"[{label}] warning: review output was truncated; only complete files are applied", log_file)
 
+    new_texts: dict[str, str] = {}
     for rel, new_text in FILE_BLOCK.findall(raw):
+        new_texts[rel.strip()] = strip_code_fences(new_text).rstrip() + "\n"
+    failed_edits = 0
+    for rel, search, replace in EDIT_BLOCK.findall(raw):
         rel = rel.strip()
+        base = new_texts.get(rel, files.get(rel))
+        if base is None:
+            continue
+        updated = apply_edit(base, search, replace)
+        if updated is None:
+            failed_edits += 1
+            continue
+        new_texts[rel] = updated
+
+    for rel, new_text in new_texts.items():
         if rel not in files:
             continue  # never let the review create or touch files outside the plan
-        new_text = strip_code_fences(new_text)
         if new_text.strip() == files[rel].strip():
             continue
         path = out_dir / rel
-        path.write_text(new_text.rstrip() + "\n", encoding="utf-8")
+        path.write_text(new_text, encoding="utf-8")
         ok, errs, _ = verify_file(path, out_dir, extra_checks, tasks[rel].get("must_contain"))
         if ok:
             result["changed"].append(rel)
@@ -444,6 +481,9 @@ def review_bundle(
             path.write_text(files[rel], encoding="utf-8")
             result["reverted"].append(rel)
             log(f"[{label}] reverted {rel}: reviewed version failed checks ({'; '.join(errs)[:200]})", log_file)
+    if failed_edits:
+        result["failed_edits"] = failed_edits
+        log(f"[{label}] {failed_edits} edit(s) did not match the current file and were skipped", log_file)
     log(f"[{label}] changed: {result['changed'] or 'none'}" + (f", reverted: {result['reverted']}" if result["reverted"] else ""), log_file)
     return result
 
