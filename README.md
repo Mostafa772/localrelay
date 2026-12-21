@@ -30,6 +30,7 @@ Cloud planner: `gemini-3.8-flash` (measured before the switch to OpenRouter; any
 ## Files
 
 - `relay.py` — The one command: cloud plan → local workers over the `depends_on` DAG → checks → escalation → final review.
+- `outline.py` — Class and function names per code file (Python, JS/TS, Java, C#, Go, Rust and others).
 - `sources.py` — Input folders: file listing for the planner, one-task-per-file expansion, splitting long files.
 - `hybrid_benchmark.py` — Runs the same plan hybrid and cloud-only and writes a side-by-side report (tokens, USD cost, wall time, escalations, pass rates).
 - `llm.py` — Shared provider-agnostic client: provider presets, worker pool config, usage/cost accounting and budgets.
@@ -71,7 +72,9 @@ python relay.py --objective "Write short docs for every Python file, plus an ove
 - Create an empty `STOP` file in the output folder to stop after the current tasks. Delete it and use `--resume` to continue.
 
 ### Your files stay local
-With `--input`, the planner sees **file names and sizes, never contents**. Tasks that read your files, and anything built from their results, run only on local workers: they are not escalated or sent to the final review. If a local worker can't do one, it is reported as failed. Pass `--allow-cloud-inputs` to let the cloud help with them.
+With `--input`, the planner sees **file names, sizes and a code outline, never contents**. The outline lists class, function and parameter names only: no code bodies, comments, strings or default values. It is saved as `outline.txt` in the output folder so you can see exactly what was sent. `--no-outline` turns it off, and `--outline-chars` limits its size. Local workers also get the outline of other files that the file they are working on mentions.
+
+Tasks that read your files, and anything built from their results, run only on local workers: they are not escalated or sent to the final review. If a local worker can't do one, it is reported as failed. Pass `--allow-cloud-inputs` to let the cloud help with them.
 
 Input files are only read; results go to `--output`. Hidden files, dependency/build folders, binaries, files over 1 MB and names that look like secrets (`*.env`, `*.key`, `*secret*`, ...) are skipped. Files longer than `--chunk-chars` (default 6000) are worked through in parts for text outputs. For code outputs an over-long input fails with a clear error instead of being cut.
 

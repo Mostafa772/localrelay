@@ -25,6 +25,7 @@ from relay import (
     add_common_args,
     cli,
     create_plan,
+    prepare_outline,
     resolve_inputs,
     resolve_setup,
     review_bundle,
@@ -100,14 +101,17 @@ def main() -> int:
         raise ValueError("The cloud-only side sends your input files to the cloud. Pass --allow-cloud-inputs to accept that.")
     extra_checks = cfg.get("checks")
 
+    outlines, outline_text = prepare_outline(args, input_dir, files, out_root)
+
     hybrid_usage = Usage()  # no budget caps in a benchmark: we want the true numbers
     cloud_usage = Usage()
     with keep_awake(not args.no_keep_awake):
         plan, plan_usage = create_plan(objective, cloud, hybrid_usage, log_file,
-                                       cfg.get("worker_profile", DEFAULT_WORKER_PROFILE), input_dir, files)
+                                       cfg.get("worker_profile", DEFAULT_WORKER_PROFILE), input_dir, files, outline_text)
         (out_root / "plan.json").write_text(json.dumps(plan, indent=2, ensure_ascii=False), encoding="utf-8")
         plan = expand_plan(plan, files)
-        shared = {"input_dir": input_dir, "allow_cloud_inputs": args.allow_cloud_inputs, "chunk_chars": args.chunk_chars}
+        shared = {"input_dir": input_dir, "allow_cloud_inputs": args.allow_cloud_inputs, "chunk_chars": args.chunk_chars,
+                  "outlines": outlines}
 
         h = run_plan(plan, out_root / "hybrid", cloud, WorkerPool(workers), hybrid_usage, log_file,
                      max_tokens=args.max_tokens, extra_checks=extra_checks, label="HYBRID", **shared)

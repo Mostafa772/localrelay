@@ -13,6 +13,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+import outline  # noqa: E402
 import sources  # noqa: E402
 from relay import validate_plan  # noqa: E402
 
@@ -102,6 +103,37 @@ class RelayTest(unittest.TestCase):
         calls = len(local.prompts)
         r = self.run_relay(cloud, local, "--input", str(self.notes), "--resume")
         self.assertEqual((r.returncode, len(local.prompts), len(cloud.prompts)), (0, calls, 1), r.stdout + r.stderr)
+
+    def test_outline_shows_names_only(self):
+        code = self.tmp / "code"
+        code.mkdir()
+        (code / "store.py").write_text('KEY = "SECRETWORD"\nclass Store:\n    """SECRETWORD"""\n'
+                                       '    def load(self, path, key="SECRETWORD"):\n        return "SECRETWORD"\n')
+        (code / "main.py").write_text("import store\ndef run(): pass\n")
+        plan = {"tasks": [{"id": "d", "for_each": ["*.py"], "output_file": "{path}.md", "prompt": "Document."}]}
+        cloud = self.serve(lambda p: json.dumps(plan))
+        local = self.serve(lambda p: "docs")
+        r = self.run_relay(cloud, local, "--input", str(code))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("def load(self, path, key)", cloud.prompts[0])
+        self.assertNotIn("SECRETWORD", cloud.prompts[0])
+        main = [p for p in local.prompts if "Target file: main.py.md" in p][0]
+        self.assertIn("def load(self, path, key)", main)
+        self.run_relay(cloud, local, "--input", str(code), "--no-outline", out="out2")
+        self.assertNotIn("def load", cloud.prompts[1])
+
+    def test_outline_other_languages(self):
+        cases = {
+            "a.js": ("export class A {}\nexport const go = async (x) => x;\nfunction f(a='s') {}", ["class A", "const go", "function f"]),
+            "a.go": ("func (s *S) Run() {}\ntype S struct {}", ["func Run", "type S"]),
+            "a.rs": ("pub fn go() {}\n  fn inner() {}", ["fn go", "  fn inner"]),
+            "A.java": ("public class A {\n  public static void main(String[] a) {\n    return x(1);", ["class A", "  main()"]),
+            "bad.py": ("def ok():\n  (", ["def ok"]),
+            "n.md": ("# Title", []),
+        }
+        for name, (text, want) in cases.items():
+            self.assertEqual(outline.symbols(name, text), want, name)
+        self.assertIn("1 more code files", outline.render({"a.py": ["def a()"], "b.py": ["x" * 99]}, 50))
 
     def test_failed_private_task_is_not_escalated(self):
         cloud = self.serve(lambda p: json.dumps(NOTES_PLAN))
