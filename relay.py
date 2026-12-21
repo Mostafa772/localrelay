@@ -588,7 +588,7 @@ def cli(entry) -> int:
 
     try:
         return entry()
-    except (AuthError, ValueError) as exc:
+    except (AuthError, ValueError, RuntimeError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:
