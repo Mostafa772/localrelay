@@ -25,11 +25,13 @@ from relay import (
     add_common_args,
     cli,
     create_plan,
+    resolve_inputs,
     resolve_setup,
     review_bundle,
     run_plan,
     summary_line,
 )
+from sources import expand_plan
 
 
 def totals(usage: Usage) -> dict:
@@ -93,20 +95,25 @@ def main() -> int:
     out_root = args.output.resolve()
     out_root.mkdir(parents=True, exist_ok=True)
     log_file = out_root / "benchmark.log"
+    input_dir, files = resolve_inputs(args, out_root)
+    if input_dir is not None and not args.allow_cloud_inputs:
+        raise ValueError("The cloud-only side sends your input files to the cloud. Pass --allow-cloud-inputs to accept that.")
     extra_checks = cfg.get("checks")
 
     hybrid_usage = Usage()  # no budget caps in a benchmark: we want the true numbers
     cloud_usage = Usage()
     with keep_awake(not args.no_keep_awake):
         plan, plan_usage = create_plan(objective, cloud, hybrid_usage, log_file,
-                                       cfg.get("worker_profile", DEFAULT_WORKER_PROFILE))
+                                       cfg.get("worker_profile", DEFAULT_WORKER_PROFILE), input_dir, files)
         (out_root / "plan.json").write_text(json.dumps(plan, indent=2, ensure_ascii=False), encoding="utf-8")
+        plan = expand_plan(plan, files)
+        shared = {"input_dir": input_dir, "allow_cloud_inputs": args.allow_cloud_inputs, "chunk_chars": args.chunk_chars}
 
         h = run_plan(plan, out_root / "hybrid", cloud, WorkerPool(workers), hybrid_usage, log_file,
-                     max_tokens=args.max_tokens, extra_checks=extra_checks, label="HYBRID")
+                     max_tokens=args.max_tokens, extra_checks=extra_checks, label="HYBRID", **shared)
         if not args.no_review:
             t_rev = time.time()
-            h["review"] = review_bundle(plan, out_root / "hybrid", cloud, hybrid_usage, log_file, extra_checks, "HYBRID REVIEW")
+            h["review"] = review_bundle(plan, out_root / "hybrid", cloud, hybrid_usage, log_file, extra_checks, "HYBRID REVIEW", args.allow_cloud_inputs)
             h["wall_seconds"] += time.time() - t_rev
         h["wall_seconds"] = round(h["wall_seconds"] + plan_usage["seconds"], 1)
         log("[HYBRID] " + summary_line(hybrid_usage, h), log_file)
@@ -114,10 +121,10 @@ def main() -> int:
         # Same plan, cloud model only; planner cost is charged to both sides.
         cloud_usage.record(plan_usage, is_local=False)
         c = run_plan(plan, out_root / "cloud_only", cloud, None, cloud_usage, log_file,
-                     max_tokens=args.max_tokens, extra_checks=extra_checks, label="CLOUD-ONLY")
+                     max_tokens=args.max_tokens, extra_checks=extra_checks, label="CLOUD-ONLY", **shared)
         if not args.no_review:
             t_rev = time.time()
-            c["review"] = review_bundle(plan, out_root / "cloud_only", cloud, cloud_usage, log_file, extra_checks, "CLOUD REVIEW")
+            c["review"] = review_bundle(plan, out_root / "cloud_only", cloud, cloud_usage, log_file, extra_checks, "CLOUD REVIEW", args.allow_cloud_inputs)
             c["wall_seconds"] += time.time() - t_rev
         c["wall_seconds"] = round(c["wall_seconds"] + plan_usage["seconds"], 1)
         log("[CLOUD-ONLY] " + summary_line(cloud_usage, c), log_file)
