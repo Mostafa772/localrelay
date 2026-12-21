@@ -760,6 +760,11 @@ def main() -> int:
                                   input_dir, files, outline_text)
         (out_dir / "plan.json").write_text(json.dumps(plan, indent=2, ensure_ascii=False), encoding="utf-8")
         plan = expand_plan(plan, files)
+        mark_private(plan["tasks"])
+        if not args.allow_cloud_inputs:  # show what will really happen
+            for t in plan["tasks"]:
+                if t["private"]:
+                    t["worker"] = "local"
         if args.plan_only:
             for t in plan["tasks"]:
                 print(f"  {t['id']}: {t['title']} -> {t['output_file']} ({t['worker']})")

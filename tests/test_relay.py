@@ -174,6 +174,7 @@ class RelayTest(unittest.TestCase):
         local = self.serve(lambda p: "text")
         r = self.run_relay(cloud, local, "--input", str(self.notes), "--plan-only")
         self.assertEqual((r.returncode, len(local.prompts)), (0, 0), r.stdout + r.stderr)
+        self.assertIn("actions.md (local)", r.stdout)  # planner said cloud, but it is built from private notes
         (self.tmp / "out" / "STOP").touch()
         r = self.run_relay(cloud, local, "--input", str(self.notes), "--resume")
         self.assertEqual((r.returncode, len(local.prompts)), (2, 0), r.stdout + r.stderr)
