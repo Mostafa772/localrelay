@@ -25,3 +25,6 @@ venv/
 # OS
 .DS_Store
 Thumbs.db
+
+# Personal config (copy from localrelay.example.json)
+localrelay.json

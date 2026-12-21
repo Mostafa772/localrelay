@@ -1,0 +1,112 @@
+"""
+Deterministic local verification for generated files (stdlib only).
+
+Built-in checks per extension, plus pluggable command checks from config:
+
+    "checks": {".py": [["python", "-m", "py_compile", "{file}"], ["ruff", "check", "{file}"]]}
+
+A command whose binary is not installed is reported as *skipped* (not passed),
+so a missing `node` can no longer hide a broken file silently.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+from llm import has_repetition_loop
+
+ID_ATTR = re.compile(r"""\bid\s*=\s*["']([^"']+)["']""")
+JS_ID_REFS = [
+    re.compile(r"""getElementById\(\s*["'`]([^"'`]+)["'`]\s*\)"""),
+    re.compile(r"""querySelector(?:All)?\(\s*["'`]#([A-Za-z_][\w-]*)["'`]\s*\)"""),
+]
+
+
+def html_ids(out_dir: Path) -> set[str]:
+    ids: set[str] = set()
+    for hp in out_dir.rglob("*.htm*"):
+        ids.update(ID_ATTR.findall(hp.read_text(encoding="utf-8", errors="ignore")))
+    return ids
+
+
+def run_command(cmd_template: list[str], target: Path, timeout: int = 60) -> tuple[str, str]:
+    """Returns (status, message) where status is 'pass', 'fail' or 'skipped'."""
+    cmd = [part.replace("{file}", str(target)) for part in cmd_template]
+    if cmd and cmd[0] in {"python", "python3"}:
+        cmd[0] = sys.executable
+    if not cmd or shutil.which(cmd[0]) is None:
+        return "skipped", f"'{cmd[0] if cmd else '?'}' not installed"
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return "fail", f"{cmd[0]} timed out after {timeout}s"
+    if proc.returncode == 0:
+        return "pass", ""
+    return "fail", (proc.stderr or proc.stdout).strip()[:300]
+
+
+def builtin_checks(path: Path, text: str, out_dir: Path) -> tuple[list[str], list[str]]:
+    errors: list[str] = []
+    skipped: list[str] = []
+    ext = path.suffix.lower()
+
+    if ext in {".js", ".mjs", ".cjs"}:
+        status, msg = run_command(["node", "--check", "{file}"], path)
+        if status == "fail":
+            errors.append("JS syntax error: " + msg[:200])
+        elif status == "skipped":
+            skipped.append("JS syntax (" + msg + ")")
+        ids = html_ids(out_dir)
+        if ids:
+            used: set[str] = set()
+            for rx in JS_ID_REFS:
+                used.update(rx.findall(text))
+            missing = sorted(used - ids)
+            if missing:
+                errors.append(f"JS references IDs missing in HTML: {missing}")
+    elif ext == ".py":
+        status, msg = run_command([sys.executable, "-m", "py_compile", "{file}"], path)
+        if status == "fail":
+            errors.append("Python syntax error: " + msg[:200])
+    elif ext in {".html", ".htm"}:
+        low = text.lower()
+        if "<html" not in low or "</html>" not in low:
+            errors.append("HTML missing <html> or closing </html> tag")
+    elif ext == ".css":
+        no_comments = re.sub(r"/\*.*?\*/", "", text, flags=re.DOTALL)
+        if no_comments.count("{") != no_comments.count("}"):
+            errors.append("CSS has unbalanced braces")
+    elif ext == ".json":
+        try:
+            json.loads(text)
+        except json.JSONDecodeError as exc:
+            errors.append(f"Invalid JSON: {exc}")
+    return errors, skipped
+
+
+def verify_file(path: Path, out_dir: Path, extra_checks: dict | None = None) -> tuple[bool, list[str], list[str]]:
+    """Verify one generated file. Returns (ok, errors, skipped_checks)."""
+    if not path.exists():
+        return False, ["File missing"], []
+    text = path.read_text(encoding="utf-8", errors="ignore").strip()
+    if not text:
+        return False, ["Empty file"], []
+
+    errors: list[str] = []
+    if has_repetition_loop(text):
+        errors.append("Repetition loop detected")
+    errs, skipped = builtin_checks(path, text, out_dir)
+    errors += errs
+
+    for cmd in (extra_checks or {}).get(path.suffix.lower(), []):
+        status, msg = run_command(cmd, path)
+        if status == "fail":
+            errors.append(f"{cmd[0]}: {msg}")
+        elif status == "skipped":
+            skipped.append(f"{cmd[0]} ({msg})")
+    return not errors, errors, skipped

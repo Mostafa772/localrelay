@@ -1,15 +1,15 @@
 # localrelay
 
-Zero-dependency **contract-first hybrid orchestrator**: a cloud planner breaks an objective into sized subtasks with a shared contract, assigns boilerplate and scoped files to a **small local LLM** (via any OpenAI-compatible server like `llama.cpp`, Ollama, or LM Studio), runs deterministic local checks, and escalates only what fails.
+Zero-dependency **contract-first hybrid orchestrator**: one cheap cloud planning call (via **OpenRouter** by default) breaks an objective into small file tasks with a shared contract, a pool of **small local LLMs** (any OpenAI-compatible server: `llama.cpp`, Ollama, LM Studio, vLLM) writes them in parallel along the dependency graph, deterministic local checks gate every file, and only what keeps failing is escalated to the cloud, within an optional token/USD budget.
 
-Includes a built-in **Hybrid vs. Cloud-Only benchmark** so you can measure real token savings, wall time, and pass rates on your own hardware.
+Includes a built-in **Hybrid vs. Cloud-Only benchmark** so you can measure real token savings, cost, wall time, and pass rates on your own hardware.
 
 ## Real Benchmark (GPU-less 16 GB Laptop)
 
 Hardware: AMD Ryzen 7 5800U (8c/16t), 13.86 GB usable RAM, no dedicated GPU.  
 Objective: *"Build a simple offline Pomodoro timer with HTML, CSS, and JS."*  
 Local worker: `Qwen3.5-4B-Q4_K_M` (`llama.cpp`, CPU AVX2).  
-Cloud planner: `gemini-3.8-flash`.
+Cloud planner: `gemini-3.8-flash` (measured before the switch to OpenRouter; any provider works now).
 
 | Metric | Hybrid (Planner + Local) | Cloud-Only (`gemini-3.8-flash`) |
 | :--- | :---: | :---: |
@@ -27,16 +27,53 @@ Cloud planner: `gemini-3.8-flash`.
 
 ## Files
 
-- `orchestrator.py` — Preset-driven overnight runner (`obsidian`, `code_docs`, `code_plan`, `webapp`) with checkpointing (`state.json`), repetition detection, syntax checks, sleep prevention, `STOP` file halt, and optional `--gemini-review`.
-- `hybrid_benchmark.py` — Cloud task-assigner + shared contract runner and side-by-side Hybrid vs. Cloud-Only benchmark.
+- `relay.py` — The hybrid relay: cloud plan → parallel local workers over the `depends_on` DAG → checks → escalation. Supports `--resume`, `--plan`, `--no-escalate`, and cloud budget caps.
+- `hybrid_benchmark.py` — Runs the same plan hybrid and cloud-only and writes a side-by-side report (tokens, USD cost, wall time, escalations, pass rates).
+- `orchestrator.py` — Preset-driven overnight runner (`obsidian`, `code_docs`, `code_plan`, `webapp`) with checkpointing (`state.json`), parallel workers, repetition detection, syntax checks, sleep prevention (Windows/macOS/Linux), `STOP` file halt, and optional `--review` by the cloud model.
+- `llm.py` — Shared provider-agnostic client: provider presets, worker pool config, usage/cost accounting and budgets.
+- `checks.py` — Built-in verification (JS/Python syntax, HTML structure, CSS braces, JSON, JS↔HTML ID cross-check incl. `querySelector`) plus pluggable command checks from config. Missing checkers are reported as *skipped*, never silently passed.
 - `presets.json` — Editable task presets (prompts, file globs, chunk sizes, `max_tokens`, `temperature`).
+- `localrelay.example.json` — Example config: cloud provider/model, local worker pool, budget, extra checks.
 - `sample-webapp-tasks.json` — Example 3-file Pomodoro timer task queue.
 
 ## Quick Start
 
-Requires Python 3.10+ (stdlib only, no `pip install` needed) and any local OpenAI-compatible server running at `http://127.0.0.1:8080/v1/chat/completions`.
+Requires Python 3.10+ (stdlib only, no `pip install`) and a local OpenAI-compatible server (default `http://127.0.0.1:8080/v1/chat/completions`).
 
-### 1. Run the Overnight Orchestrator (local only)
+### 1. Get a cloud key (OpenRouter by default)
+```bash
+export OPENROUTER_API_KEY="sk-or-..."   # PowerShell: $env:OPENROUTER_API_KEY = "sk-or-..."
+```
+Default model: `z-ai/glm-5.3-flash` (very cheap, 1M context). Other good picks (prices change, check openrouter.ai/models):
+
+| Model | Why |
+| :--- | :--- |
+| `z-ai/glm-5.3-flash` | Default. Around $0.04 in / $0.18 out per 1M tokens. |
+| `deepseek/deepseek-v4.1-flash-1017` | Cheap and strong at code. |
+| `openai/gpt-6-luna` | Cheap, reliable JSON plans. |
+| `nvidia/nemotron-3-ultra-550b-a55b:free` | Free tier (rate limited, about 20 req/min and 200 req/day). |
+
+Use another provider with `--cloud-provider gemini|openai`, or any OpenAI-compatible URL with `--cloud-url URL --cloud-key-env MY_KEY`.
+
+### 2. Run the hybrid relay
+```bash
+python relay.py \
+  --objective "Build a simple offline Pomodoro timer with HTML, CSS, and JS." \
+  --output ./out-pomodoro \
+  --max-cloud-usd 0.05
+```
+Add `--resume` to continue an interrupted run with the same plan, or `--plan plan.json` to skip planning entirely.
+
+### 3. Run the Hybrid vs. Cloud-Only benchmark
+```bash
+python hybrid_benchmark.py \
+  --objective "Build a simple offline Pomodoro timer with HTML, CSS, and JS." \
+  --output ./out-benchmark \
+  --cloud-model z-ai/glm-5.3-flash
+```
+Results go to `out-benchmark/benchmark_report.md` and `benchmark_results.json`.
+
+### 4. Run the overnight orchestrator (local only, optional cloud review)
 ```bash
 python orchestrator.py \
   --preset obsidian \
@@ -45,24 +82,27 @@ python orchestrator.py \
   --objective "Summarize each note and extract action items." \
   --dry-run
 ```
-Remove `--dry-run` to execute. Create an empty `STOP` file inside `--output` to halt cleanly, and re-run the same command to resume.
+Remove `--dry-run` to execute. Add `--review --max-cloud-usd 0.20` to have the cloud model check each draft. Create an empty `STOP` file inside `--output` to halt cleanly, and re-run the same command to resume.
 
-### 2. Run the Hybrid vs. Cloud-Only Benchmark
+## Parallel and multi-machine workers
+
+Workers are plain HTTP endpoints, so you can scale from a laptop to a LAN:
+
+- **One model, several slots:** start `llama-server -np 4` and pass `--concurrency 4`. Worth it on a GPU or Apple Silicon; on a CPU-only laptop keep `1` (slots share memory bandwidth).
+- **Several machines:** repeat `--local-api` (or list `workers` in `localrelay.json`) and they drain the same queue in parallel. Presets `llamacpp`, `ollama`, `lmstudio` expand to their default URLs.
+
 ```bash
-export GEMINI_API_KEY="your-api-key"   # PowerShell: $env:GEMINI_API_KEY = "your-api-key"
-python hybrid_benchmark.py \
-  --objective "Build a simple offline Pomodoro timer with HTML, CSS, and JS." \
-  --output "./out-benchmark" \
-  --gemini-model gemini-3.8-flash
+python relay.py --objective "..." --local-api llamacpp --local-api http://192.168.1.20:8080/v1/chat/completions --concurrency 2
 ```
-Results are saved to `out-benchmark/benchmark_report.md` and `out-benchmark/benchmark_results.json`.
+
+Copy `localrelay.example.json` to `localrelay.json` to set the cloud model, worker pool, budget and extra checks (e.g. `ruff`, `eslint`, `pytest`) once. CLI flags override the file.
 
 ## Roadmap
 
-- Provider-agnostic planner config (Gemini, OpenAI, OpenRouter, etc.)
-- Parallel worker pool (`ThreadPoolExecutor` over `depends_on` DAG) for multi-slot GPUs and LAN setups
-- Pluggable verification packs (`pytest`, linters, Markdown/link checks, headless browser checks)
-- Adaptive re-planning (split stuck subtasks on failure)
+- Adaptive re-planning (split stuck subtasks into smaller ones before escalating)
+- More verification packs (`pytest` runner, Markdown/link checks for Obsidian, headless browser smoke tests)
+- Specialized workers by tag (e.g. a coder model and a docs model on different ports)
+- Cost-aware model routing (cheap cloud model first, stronger one only for repeat failures)
 
 ## License
 
