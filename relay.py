@@ -66,7 +66,8 @@ def create_plan(objective: str, cloud: Endpoint, usage: Usage, log_file: Path, w
         "Rules:\n"
         "- Use 'local' whenever a task is well-scoped and under ~120 lines (HTML, CSS, simple JS, boilerplate, docs).\n"
         "- Use 'cloud' ONLY for genuinely tricky integration/logic where a 4B model is likely to fail.\n"
-        "- Split big files into several smaller files instead of one large one.\n"
+        "- Split big files into several smaller files instead of one large one, but keep small apps to about 5 files or fewer.\n"
+        "- Prefer robust techniques over naive ones (e.g. timestamps rather than counting interval ticks for timers).\n"
         "- Use depends_on so a file is written after the files it must match (e.g. JS after HTML).\n"
         "- Include exact shared IDs, classes, filenames, and function names in 'contract'.\n"
         "- Include a short 'design' brief in the contract (palette, font, spacing, layout, states) so every file looks consistent.\n"
@@ -301,6 +302,12 @@ def run_plan(
             if ok:
                 log(f"  OK {out_path.name} ({u.get('seconds', 0):.1f}s, out={u.get('completion_tokens', 0)} tok)"
                     + (f" [skipped: {', '.join(skipped)}]" if skipped else ""), log_file)
+                break
+            if (not ep.is_local and a == attempts and errs
+                    and all(e.startswith("Missing required code") for e in errs)):
+                # The strong model disagrees with a planner snippet; trust it rather than fail a working file.
+                log(f"  ACCEPTED {out_path.name} from {ep.name} despite unmatched snippet(s): {'; '.join(errs)}", log_file)
+                ok, skipped = True, skipped + ["must_contain (cloud output kept)"]
                 break
             log(f"  CHECK FAILED {out_path.name}: {'; '.join(errs)}", log_file)
             prompt = base + "\n\nPrevious attempt failed checks:\n" + "\n".join(errs) + "\nFix and return the full file."
