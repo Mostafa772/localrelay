@@ -69,12 +69,19 @@ def create_plan(objective: str, cloud: Endpoint, usage: Usage, log_file: Path, w
         "- Split big files into several smaller files instead of one large one.\n"
         "- Use depends_on so a file is written after the files it must match (e.g. JS after HTML).\n"
         "- Include exact shared IDs, classes, filenames, and function names in 'contract'.\n"
+        "- Include a short 'design' brief in the contract (palette, font, spacing, layout, states) so every file looks consistent.\n"
+        "- Aim for a finished product, not a bare demo: clear visual states (e.g. running/paused), "
+        "feedback when something completes, keyboard shortcuts where natural, responsive layout, basic accessibility.\n"
+        "- For each task give 'must_contain': 2-4 exact code snippets the file MUST contain to work with the other files "
+        "(e.g. a function call that wires two files together, an element ID, a script tag). Literal text only, no regex.\n"
+        "- For each task give 'acceptance': 2-4 short plain-language requirements.\n"
         "- output_file must be a relative path inside the project.\n\n"
         "JSON schema:\n"
         "{\n"
-        '  "contract": {"files": ["..."], "dom_ids": ["..."], "interfaces": "..."},\n'
+        '  "contract": {"files": ["..."], "dom_ids": ["..."], "interfaces": "...", "design": "..."},\n'
         '  "tasks": [\n'
-        '    {"id": "t1", "title": "...", "output_file": "index.html", "worker": "local", "depends_on": [], "prompt": "..."}\n'
+        '    {"id": "t1", "title": "...", "output_file": "index.html", "worker": "local", "depends_on": [], "prompt": "...",\n'
+        '     "must_contain": ["<script src=\\"app.js\\"", "id=\\"timer\\""], "acceptance": ["..."]}\n'
         "  ]\n"
         "}"
     )
@@ -82,6 +89,7 @@ def create_plan(objective: str, cloud: Endpoint, usage: Usage, log_file: Path, w
     raw, plan_usage = usage.call(cloud, planner_system, planner_user, max_tokens=4096, temperature=0.2, reasoning_effort="low")
     plan = extract_json_block(raw)
     validate_plan(plan)
+    plan.setdefault("objective", objective)
     return plan, plan_usage
 
 
@@ -105,6 +113,8 @@ def validate_plan(plan: dict) -> None:
         t["depends_on"] = [str(d) for d in (t.get("depends_on") or [])]
         t.setdefault("title", t["output_file"])
         t.setdefault("prompt", t["title"])
+        t["must_contain"] = [str(m) for m in (t.get("must_contain") or []) if str(m).strip()]
+        t["acceptance"] = [str(a) for a in (t.get("acceptance") or []) if str(a).strip()]
 
 
 def extract_interface(path: Path) -> str:
@@ -131,14 +141,32 @@ def extract_interface(path: Path) -> str:
     return f"{path.name}: ({len(text)} chars)"
 
 
-def build_task_prompt(task: dict, contract: dict, dep_interfaces: list[str]) -> str:
+DEP_INLINE_CHARS = 2500  # dependency files up to this size are shown in full to the local model
+
+
+def dependency_context(path: Path) -> str:
+    """Small dependencies are passed in full (exact APIs beat summaries); big ones as an interface."""
+    if not path.exists():
+        return ""
+    text = path.read_text(encoding="utf-8", errors="ignore").strip()
+    if len(text) <= DEP_INLINE_CHARS:
+        return f"{path.name} (full content):\n```\n{text}\n```"
+    return extract_interface(path)
+
+
+def build_task_prompt(task: dict, contract: dict, dep_context: list[str]) -> str:
     parts = [
         f"Target file: {task['output_file']}",
         f"Shared contract: {json.dumps(contract, ensure_ascii=False)}",
     ]
-    if dep_interfaces:
-        parts.append("Completed dependencies:\n" + "\n".join(f"- {d}" for d in dep_interfaces))
-    parts.append(f"Task:\n{task['prompt']}\n\nReturn ONLY the complete file contents, no explanation.")
+    if dep_context:
+        parts.append("Completed dependencies (use their exact names and APIs):\n" + "\n\n".join(dep_context))
+    parts.append(f"Task:\n{task['prompt']}")
+    if task.get("acceptance"):
+        parts.append("Requirements:\n" + "\n".join(f"- {a}" for a in task["acceptance"]))
+    if task.get("must_contain"):
+        parts.append("The file MUST contain these exact snippets:\n" + "\n".join(f"- {m}" for m in task["must_contain"]))
+    parts.append("Return ONLY the complete file contents, no explanation.")
     return "\n\n".join(parts)
 
 
@@ -235,7 +263,7 @@ def run_plan(
         with lock:
             counts[key] += 1
 
-    def generate(ep: Endpoint, prompt: str, out_path: Path) -> tuple[bool, list[str], list[str], dict]:
+    def generate(ep: Endpoint, prompt: str, out_path: Path, must: list[str]) -> tuple[bool, list[str], list[str], dict]:
         if ep.is_local:
             content, u = usage.call(ep, FILE_SYSTEM_PROMPT, prompt, max_tokens=max_tokens, temperature=0.2,
                                     label=out_path.name)
@@ -247,17 +275,17 @@ def run_plan(
             hint = " (all tokens went to reasoning; disable thinking on the server)" if u.get("has_reasoning") else ""
             return False, ["Empty response" + hint], [], u
         out_path.write_text(strip_code_fences(content) + "\n", encoding="utf-8")
-        ok, errs, skipped = verify_file(out_path, out_dir, extra_checks)
+        ok, errs, skipped = verify_file(out_path, out_dir, extra_checks, must)
         if u.get("finish_reason") == "length":
             ok, errs = False, errs + [f"Truncated output (hit max_tokens={max_tokens}); keep it shorter"]
         return ok, errs, skipped, u
 
-    def attempt_loop(ep: Endpoint, base: str, out_path: Path, attempts: int, tag: str):
+    def attempt_loop(ep: Endpoint, base: str, out_path: Path, attempts: int, tag: str, must: list[str]):
         prompt, ok, errs, skipped = base, False, ["not run"], []
         for a in range(1, attempts + 1):
             log(f"[{label}] {out_path.name} -> {tag} {ep.name} (attempt {a})", log_file)
             try:
-                ok, errs, skipped, u = generate(ep, prompt, out_path)
+                ok, errs, skipped, u = generate(ep, prompt, out_path, must)
             except BudgetExceeded:
                 raise
             except Exception as exc:
@@ -280,13 +308,13 @@ def run_plan(
         out_path = out_dir / task["output_file"]
         out_path.parent.mkdir(parents=True, exist_ok=True)
         if resume and task["id"] in state["completed"] and out_path.exists():
-            ok, errs, skipped = verify_file(out_path, out_dir, extra_checks)
+            ok, errs, skipped = verify_file(out_path, out_dir, extra_checks, task["must_contain"])
             if ok:
                 bump("tasks_skipped")
                 log(f"[{label}] {task['output_file']} already done, skipping", log_file)
                 return {"ok": True, "errors": [], "skipped_checks": skipped, "worker": state["completed"][task["id"]]}
 
-        deps = [extract_interface(out_dir / t["output_file"]) for t in tasks if t["id"] in task["depends_on"]]
+        deps = [dependency_context(out_dir / t["output_file"]) for t in tasks if t["id"] in task["depends_on"]]
         base = build_task_prompt(task, contract, [d for d in deps if d])
         worker = "cloud" if (pool is None or task["worker"] == "cloud") else "local"
         try:
@@ -294,17 +322,17 @@ def run_plan(
                 bump("tasks_local")
                 ep = pool.acquire()
                 try:
-                    ok, errs, skipped = attempt_loop(ep, base, out_path, local_attempts, "LOCAL")
+                    ok, errs, skipped = attempt_loop(ep, base, out_path, local_attempts, "LOCAL", task["must_contain"])
                 finally:
                     pool.release(ep)
                 if not ok and escalate:
                     bump("tasks_escalated")
                     worker = "escalated"
                     esc = base + f"\n\nA smaller model failed these checks: {'; '.join(errs)}\nReturn the complete working file."
-                    ok, errs, skipped = attempt_loop(cloud, esc, out_path, 1, "ESCALATE")
+                    ok, errs, skipped = attempt_loop(cloud, esc, out_path, 1, "ESCALATE", task["must_contain"])
             else:
                 bump("tasks_cloud")
-                ok, errs, skipped = attempt_loop(cloud, base, out_path, cloud_attempts, "CLOUD")
+                ok, errs, skipped = attempt_loop(cloud, base, out_path, cloud_attempts, "CLOUD", task["must_contain"])
         except BudgetExceeded as exc:
             log(f"  BUDGET: {exc}; leaving {task['output_file']} as is", log_file)
             ok, errs, skipped = False, [str(exc)], []
@@ -330,6 +358,94 @@ def run_plan(
         "files": {t["output_file"]: results[t["id"]] for t in tasks},
     }
     return metrics
+
+
+# ---------------------------------------------------------------------------
+# Final review: one cloud call sees every file together
+# ---------------------------------------------------------------------------
+
+REVIEW_MAX_CHARS = 60000
+FILE_BLOCK = re.compile(r"^=== FILE: (.+?) ===\s*\n(.*?)\n=== END FILE ===", re.M | re.S)
+
+
+def review_bundle(
+    plan: dict,
+    out_dir: Path,
+    cloud: Endpoint,
+    usage: Usage,
+    log_file: Path,
+    extra_checks: dict | None = None,
+    label: str = "REVIEW",
+) -> dict:
+    """Ask the cloud model to fix cross-file bugs and polish, then keep only changes that still pass checks."""
+    tasks = {t["output_file"]: t for t in plan["tasks"]}
+    files: dict[str, str] = {}
+    total = 0
+    for rel in tasks:
+        p = out_dir / rel
+        if p.exists():
+            text = p.read_text(encoding="utf-8", errors="ignore")
+            total += len(text)
+            files[rel] = text
+    result = {"changed": [], "reverted": [], "skipped": ""}
+    if not files:
+        result["skipped"] = "no files"
+        return result
+    if total > REVIEW_MAX_CHARS:
+        result["skipped"] = f"project too large for one review call ({total} chars)"
+        log(f"[{label}] skipped: {result['skipped']}", log_file)
+        return result
+
+    reqs = "\n".join(
+        f"- {rel}: " + "; ".join(t.get("acceptance") or ["(none)"]) for rel, t in tasks.items()
+    )
+    bundle = "\n\n".join(f"=== FILE: {rel} ===\n{text.rstrip()}\n=== END FILE ===" for rel, text in files.items())
+    system = (
+        "You are a senior engineer doing the final review of a small project written by a junior model. "
+        "Fix bugs, especially where files do not work together (wrong IDs, missing wiring, functions never called), "
+        "and add the polish the objective implies. Keep the same files, names and structure."
+    )
+    user = (
+        f"Objective:\n{plan.get('objective', '')}\n\n"
+        f"Shared contract:\n{json.dumps(plan.get('contract', {}), ensure_ascii=False)}\n\n"
+        f"Per-file requirements:\n{reqs}\n\n"
+        f"Files:\n{bundle}\n\n"
+        "Return ONLY the files you changed, each complete, in exactly this format:\n"
+        "=== FILE: path ===\n<full file content>\n=== END FILE ===\n"
+        "If everything is already correct and polished, return exactly: NO CHANGES"
+    )
+    log(f"[{label}] Final review of {len(files)} files with {cloud.name}:{cloud.model} ...", log_file)
+    try:
+        raw, u = usage.call(cloud, system, user, max_tokens=16000, temperature=0.2, reasoning_effort="low")
+    except BudgetExceeded as exc:
+        result["skipped"] = str(exc)
+        log(f"[{label}] skipped: {exc}", log_file)
+        return result
+    except Exception as exc:
+        result["skipped"] = f"review call failed: {exc}"
+        log(f"[{label}] {result['skipped']}", log_file)
+        return result
+    if u.get("finish_reason") == "length":
+        log(f"[{label}] warning: review output was truncated; only complete files are applied", log_file)
+
+    for rel, new_text in FILE_BLOCK.findall(raw):
+        rel = rel.strip()
+        if rel not in files:
+            continue  # never let the review create or touch files outside the plan
+        new_text = strip_code_fences(new_text)
+        if new_text.strip() == files[rel].strip():
+            continue
+        path = out_dir / rel
+        path.write_text(new_text.rstrip() + "\n", encoding="utf-8")
+        ok, errs, _ = verify_file(path, out_dir, extra_checks, tasks[rel].get("must_contain"))
+        if ok:
+            result["changed"].append(rel)
+        else:
+            path.write_text(files[rel], encoding="utf-8")
+            result["reverted"].append(rel)
+            log(f"[{label}] reverted {rel}: reviewed version failed checks ({'; '.join(errs)[:200]})", log_file)
+    log(f"[{label}] changed: {result['changed'] or 'none'}" + (f", reverted: {result['reverted']}" if result["reverted"] else ""), log_file)
+    return result
 
 
 # ---------------------------------------------------------------------------
@@ -389,6 +505,7 @@ def main() -> int:
     p.add_argument("--plan", type=Path, help="Reuse an existing plan.json instead of calling the planner.")
     p.add_argument("--resume", action="store_true", help="Reuse output/plan.json and skip tasks that already passed.")
     p.add_argument("--no-escalate", action="store_true", help="Never send failed local tasks to the cloud.")
+    p.add_argument("--no-review", action="store_true", help="Skip the final cloud review of all files together.")
     args = p.parse_args()
 
     cfg, cloud, workers, objective = resolve_setup(args)
@@ -410,6 +527,10 @@ def main() -> int:
         metrics = run_plan(plan, out_dir, cloud, WorkerPool(workers), usage, log_file,
                            max_tokens=args.max_tokens, escalate=not args.no_escalate,
                            extra_checks=cfg.get("checks"), resume=args.resume)
+        if not args.no_review:
+            t_rev = time.time()
+            metrics["review"] = review_bundle(plan, out_dir, cloud, usage, log_file, cfg.get("checks"))
+            metrics["wall_seconds"] = round(metrics["wall_seconds"] + time.time() - t_rev, 1)
 
     (out_dir / "relay_results.json").write_text(json.dumps({"usage": usage.data, **metrics}, indent=2), encoding="utf-8")
     log("Done: " + summary_line(usage, metrics), log_file)

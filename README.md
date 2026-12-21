@@ -97,6 +97,17 @@ python relay.py --objective "..." --local-api llamacpp --local-api http://192.16
 
 Copy `localrelay.example.json` to `localrelay.json` to set the cloud model, worker pool, budget and extra checks (e.g. `ruff`, `eslint`, `pytest`) once. CLI flags override the file.
 
+## Quality gates
+
+Syntax checks alone let a broken app pass, so every task also carries:
+
+- **`must_contain`**: 2-4 exact snippets from the planner that wire files together (e.g. `timer.onTick(`, `<script src="app.js"`). A missing one fails the check, is fed back to the local model, then escalated. Matching ignores whitespace and quote style.
+- **`acceptance`**: short plain-language requirements shown to the worker and the reviewer.
+- **Full dependency files**: small dependencies are passed to the local model in full, not just as a summary, so it uses the exact API.
+- **Final review**: after all files pass, one cloud call sees the whole project, fixes cross-file bugs and adds polish. Changed files are re-checked and reverted if they break a check. It typically costs well under a tenth of a cent; skip it with `--no-review`. The benchmark runs it on both sides.
+
+The planner is also asked for a short design brief and a basic quality bar (visual states, completion feedback, keyboard shortcuts, responsive layout, accessibility).
+
 ## Slow machines
 
 Local workers stream their output, so the per-request timeout (`--timeout` in the orchestrator, `timeout` per worker in config, default 1200 s) only fires when the model goes silent, not when a slow CPU takes a long time on a big file. A progress line (`... index.html: ~120 tok in 300s (0.40 tok/s)`) is printed every minute. If a worker's server is unreachable, its task goes straight to the cloud without wasting retries. Set `"stream": false` on a worker if your server doesn't support streaming.

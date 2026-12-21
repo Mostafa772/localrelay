@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import time
 from pathlib import Path
 
 from llm import Usage, keep_awake, log
@@ -25,6 +26,7 @@ from relay import (
     cli,
     create_plan,
     resolve_setup,
+    review_bundle,
     run_plan,
     summary_line,
 )
@@ -84,6 +86,7 @@ def main() -> int:
     p = argparse.ArgumentParser(description="Benchmark Hybrid (cloud planner + local workers) vs. Cloud-Only.")
     add_common_args(p)
     p.add_argument("--output", type=Path, default=SCRIPT_DIR / "out-benchmark", help="Output root directory.")
+    p.add_argument("--no-review", action="store_true", help="Skip the final cloud review on both sides.")
     args = p.parse_args()
 
     cfg, cloud, workers, objective = resolve_setup(args)
@@ -101,6 +104,10 @@ def main() -> int:
 
         h = run_plan(plan, out_root / "hybrid", cloud, WorkerPool(workers), hybrid_usage, log_file,
                      max_tokens=args.max_tokens, extra_checks=extra_checks, label="HYBRID")
+        if not args.no_review:
+            t_rev = time.time()
+            h["review"] = review_bundle(plan, out_root / "hybrid", cloud, hybrid_usage, log_file, extra_checks, "HYBRID REVIEW")
+            h["wall_seconds"] += time.time() - t_rev
         h["wall_seconds"] = round(h["wall_seconds"] + plan_usage["seconds"], 1)
         log("[HYBRID] " + summary_line(hybrid_usage, h), log_file)
 
@@ -108,6 +115,10 @@ def main() -> int:
         cloud_usage.record(plan_usage, is_local=False)
         c = run_plan(plan, out_root / "cloud_only", cloud, None, cloud_usage, log_file,
                      max_tokens=args.max_tokens, extra_checks=extra_checks, label="CLOUD-ONLY")
+        if not args.no_review:
+            t_rev = time.time()
+            c["review"] = review_bundle(plan, out_root / "cloud_only", cloud, cloud_usage, log_file, extra_checks, "CLOUD REVIEW")
+            c["wall_seconds"] += time.time() - t_rev
         c["wall_seconds"] = round(c["wall_seconds"] + plan_usage["seconds"], 1)
         log("[CLOUD-ONLY] " + summary_line(cloud_usage, c), log_file)
 

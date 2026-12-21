@@ -89,7 +89,17 @@ def builtin_checks(path: Path, text: str, out_dir: Path) -> tuple[list[str], lis
     return errors, skipped
 
 
-def verify_file(path: Path, out_dir: Path, extra_checks: dict | None = None) -> tuple[bool, list[str], list[str]]:
+def _norm(s: str) -> str:
+    """Compare snippets ignoring whitespace and quote style (small models vary both)."""
+    return re.sub(r"\s+", "", s).replace("'", '"').replace("`", '"')
+
+
+def verify_file(
+    path: Path,
+    out_dir: Path,
+    extra_checks: dict | None = None,
+    must_contain: list[str] | None = None,
+) -> tuple[bool, list[str], list[str]]:
     """Verify one generated file. Returns (ok, errors, skipped_checks)."""
     if not path.exists():
         return False, ["File missing"], []
@@ -102,6 +112,12 @@ def verify_file(path: Path, out_dir: Path, extra_checks: dict | None = None) -> 
         errors.append("Repetition loop detected")
     errs, skipped = builtin_checks(path, text, out_dir)
     errors += errs
+
+    if must_contain:
+        flat = _norm(text)
+        missing = [m for m in must_contain if _norm(m) not in flat]
+        if missing:
+            errors.append("Missing required code: " + "; ".join(missing))
 
     for cmd in (extra_checks or {}).get(path.suffix.lower(), []):
         status, msg = run_command(cmd, path)
