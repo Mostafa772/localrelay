@@ -84,6 +84,8 @@ class Endpoint:
     reasoning_style: str = "none"  # none | openai | openrouter
     extra_body: dict = field(default_factory=dict)
     repeat_penalty: float = 1.08
+    stream: bool = True  # local only: stream tokens (idle timeout + progress)
+    progress_every: int = 60  # seconds between progress lines while streaming
     # Optional prices (USD per 1M tokens) used only when the API reports no cost.
     price_in: float | None = None
     price_out: float | None = None
@@ -141,6 +143,7 @@ def local_endpoints(urls: list[str] | None, config_workers: list[dict] | None, c
                     timeout=int(w.get("timeout", 1200)),
                     extra_body=w.get("extra_body", {}),
                     repeat_penalty=float(w.get("repeat_penalty", 1.08)),
+                    stream=bool(w.get("stream", True)),
                     api_key=os.environ.get(w["key_env"]) if w.get("key_env") else None,
                 )
             )
@@ -163,6 +166,53 @@ def load_config(path: Path | None) -> dict:
 # Chat call
 # ---------------------------------------------------------------------------
 
+def _read_stream(resp, label: str, t0: float, progress_every: int = 60) -> dict:
+    """Collect an OpenAI-style SSE stream into a non-streaming response body."""
+    content: list[str] = []
+    reasoning = False
+    finish = ""
+    usage: dict = {}
+    model = ""
+    chunks = 0
+    last_report = t0
+    for raw in resp:
+        line = raw.decode("utf-8", errors="ignore").strip()
+        if not line.startswith("data:"):
+            continue
+        data = line[5:].strip()
+        if data == "[DONE]":
+            break
+        try:
+            ev = json.loads(data)
+        except json.JSONDecodeError:
+            continue
+        if ev.get("error"):
+            raise RuntimeError(f"stream error: {str(ev['error'])[:300]}")
+        model = ev.get("model") or model
+        if ev.get("usage"):
+            usage = ev["usage"]
+        for ch in ev.get("choices") or []:
+            delta = ch.get("delta") or {}
+            if delta.get("content"):
+                content.append(delta["content"])
+                chunks += 1
+            if delta.get("reasoning_content") or delta.get("reasoning"):
+                reasoning = True
+                chunks += 1
+            finish = ch.get("finish_reason") or finish
+        now = time.time()
+        if now - last_report >= progress_every:
+            last_report = now
+            rate = chunks / max(1e-6, now - t0)
+            print(f"  ... {label}: ~{chunks} tok in {now - t0:.0f}s ({rate:.2f} tok/s)", flush=True)
+    if not usage:
+        usage = {"completion_tokens": chunks}
+    msg = {"content": "".join(content)}
+    if reasoning:
+        msg["reasoning_content"] = "(streamed)"
+    return {"model": model, "usage": usage, "choices": [{"message": msg, "finish_reason": finish}]}
+
+
 class BudgetExceeded(RuntimeError):
     pass
 
@@ -178,8 +228,15 @@ def chat(
     max_tokens: int,
     temperature: float = 0.2,
     reasoning_effort: str | None = None,
+    label: str = "",
 ) -> tuple[str, dict]:
-    """One chat completion. Returns (content, usage) with tokens, cost and timing."""
+    """One chat completion. Returns (content, usage) with tokens, cost and timing.
+
+    Local endpoints stream by default: the timeout then means "no new token for
+    this long" instead of "whole file within this long", so a slow CPU that is
+    still making progress is never cut off, and progress is printed.
+    """
+    stream = ep.is_local and ep.stream
     payload: dict = {
         "model": ep.model,
         "messages": [
@@ -188,8 +245,10 @@ def chat(
         ],
         "max_tokens": max_tokens,
         "temperature": temperature,
-        "stream": False,
+        "stream": stream,
     }
+    if stream:
+        payload["stream_options"] = {"include_usage": True}
     if ep.is_local:
         payload["repeat_penalty"] = ep.repeat_penalty
         payload["chat_template_kwargs"] = {"enable_thinking": False}
@@ -214,7 +273,10 @@ def chat(
         t0 = time.time()
         try:
             with urllib.request.urlopen(req, timeout=ep.timeout) as resp:
-                body = json.loads(resp.read().decode("utf-8"))
+                if stream:
+                    body = _read_stream(resp, label or ep.name, t0, ep.progress_every)
+                else:
+                    body = json.loads(resp.read().decode("utf-8"))
             if "error" in body and not body.get("choices"):
                 raise RuntimeError(f"{ep.name} error: {str(body['error'])[:300]}")
             choice = body["choices"][0]

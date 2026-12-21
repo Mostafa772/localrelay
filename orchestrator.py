@@ -235,7 +235,7 @@ def process_task(task: dict, ep: Endpoint, cloud: Endpoint | None, usage: Usage,
         log(f"[{opts['idx'](task)}] {task['title']} -> {ep.name} (attempt {attempt})", log_file)
         try:
             content, u = usage.call(ep, opts["system_prompt"], prompt, max_tokens=opts["max_tokens"],
-                                    temperature=opts["temperature"])
+                                    temperature=opts["temperature"], label=out_path.name)
         except Exception as exc:
             last_error = f"API error: {exc}"
             log(f"  ERROR: {last_error}", log_file)

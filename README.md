@@ -97,6 +97,12 @@ python relay.py --objective "..." --local-api llamacpp --local-api http://192.16
 
 Copy `localrelay.example.json` to `localrelay.json` to set the cloud model, worker pool, budget and extra checks (e.g. `ruff`, `eslint`, `pytest`) once. CLI flags override the file.
 
+## Slow machines
+
+Local workers stream their output, so the per-request timeout (`--timeout` in the orchestrator, `timeout` per worker in config, default 1200 s) only fires when the model goes silent, not when a slow CPU takes a long time on a big file. A progress line (`... index.html: ~120 tok in 300s (0.40 tok/s)`) is printed every minute. If a worker's server is unreachable, its task goes straight to the cloud without wasting retries. Set `"stream": false` on a worker if your server doesn't support streaming.
+
+Tip: a 4B model needs its weights in RAM. If tokens/s drops far below your usual speed, close memory-hungry apps; on Windows, clicking inside the console can also pause the run (QuickEdit), so press Enter to resume.
+
 ## Roadmap
 
 - Adaptive re-planning (split stuck subtasks into smaller ones before escalating)

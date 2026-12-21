@@ -237,7 +237,8 @@ def run_plan(
 
     def generate(ep: Endpoint, prompt: str, out_path: Path) -> tuple[bool, list[str], list[str], dict]:
         if ep.is_local:
-            content, u = usage.call(ep, FILE_SYSTEM_PROMPT, prompt, max_tokens=max_tokens, temperature=0.2)
+            content, u = usage.call(ep, FILE_SYSTEM_PROMPT, prompt, max_tokens=max_tokens, temperature=0.2,
+                                    label=out_path.name)
         else:
             with cloud_slots:
                 content, u = usage.call(ep, FILE_SYSTEM_PROMPT, prompt, max_tokens=max(max_tokens, 4096),
@@ -260,7 +261,13 @@ def run_plan(
             except BudgetExceeded:
                 raise
             except Exception as exc:
-                ok, errs, skipped, u = False, [str(exc)[:300]], [], {}
+                msg = str(exc)[:300]
+                log(f"  REQUEST FAILED {out_path.name}: {msg}", log_file)
+                errs = [msg]
+                if "refused" in msg.lower() or "10061" in msg:
+                    log(f"  {ep.name} is not reachable; not retrying it", log_file)
+                    break
+                continue
             if ok:
                 log(f"  OK {out_path.name} ({u.get('seconds', 0):.1f}s, out={u.get('completion_tokens', 0)} tok)"
                     + (f" [skipped: {', '.join(skipped)}]" if skipped else ""), log_file)
