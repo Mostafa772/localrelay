@@ -13,6 +13,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+import checks  # noqa: E402
 import outline  # noqa: E402
 import sources  # noqa: E402
 from relay import validate_plan  # noqa: E402
@@ -134,6 +135,36 @@ class RelayTest(unittest.TestCase):
         for name, (text, want) in cases.items():
             self.assertEqual(outline.symbols(name, text), want, name)
         self.assertIn("1 more code files", outline.render({"a.py": ["def a()"], "b.py": ["x" * 99]}, 50))
+
+    def test_docs_must_cover_every_symbol(self):
+        code = self.tmp / "code"
+        code.mkdir()
+        filler = "".join(f"    x = {i}  # {'y' * 60}\n" for i in range(100))
+        (code / "utils.py").write_text(f"def first():\n{filler}\ndef second():\n    pass\ndef _hidden():\n    pass\n")
+        plan = {"tasks": [
+            {"id": "d", "for_each": ["*.py"], "output_file": "docs/{path}.md", "prompt": "Document.", "cover_symbols": True},
+            {"id": "o", "depends_on": ["d"], "output_file": "docs/overview.md", "prompt": "Overview."}]}
+
+        def reply(p):
+            if "overview.md" in p.splitlines()[0]:
+                return "See [utils](docs/utils.py.md) and [gone](nope.md)."
+            return "first and second" if "Does not mention: second" in p else "first only"
+
+        cloud, local = self.serve(lambda p: json.dumps(plan)), self.serve(reply)
+        r = self.run_relay(cloud, local, "--input", str(code))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("CHECK FAILED utils.py.md: Does not mention: second\n", r.stdout)
+        self.assertTrue(any("part 2 of" in p and "note on each of these: second." in p for p in local.prompts))
+        overview = [p for p in local.prompts if "Target file: docs/overview.md" in p][0]
+        self.assertIn("def second()", overview)
+        self.assertEqual((self.tmp / "out/docs/overview.md").read_text().strip(), "See [utils](utils.py.md) and gone.")
+
+    def test_links_left_alone_when_fine(self):
+        outs = {"docs/a.md", "docs/b c.md", "r.md"}
+        for text in ("[a](a.md#x)", "[w](https://x.y/a.md)", "[h](#top)", "![i](i.png)", "```\n[a](nope.md)\n```", "[b](b%20c.md)"):
+            self.assertEqual(checks.fix_links(text, "docs/z.md", outs), text)
+        self.assertEqual(checks.fix_links("[b](docs/b%20c.md#s)", "docs/z.md", outs), "[b](b%20c.md#s)")
+        self.assertEqual(checks.fix_links("[a](a.md)", "r.md", outs), "[a](docs/a.md)")
 
     def test_failed_private_task_is_not_escalated(self):
         cloud = self.serve(lambda p: json.dumps(NOTES_PLAN))

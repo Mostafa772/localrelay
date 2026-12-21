@@ -12,11 +12,13 @@ so a missing `node` can no longer hide a broken file silently.
 from __future__ import annotations
 
 import json
+import posixpath
 import re
 import shutil
 import subprocess
 import sys
 from pathlib import Path
+from urllib.parse import quote, unquote
 
 from llm import has_repetition_loop
 
@@ -106,6 +108,37 @@ def _snippet_present(snippet: str, flat_text: str, is_html: bool) -> bool:
         ident = m.group(1)
         return f'"{ident}"' in flat_text or f"#{ident}" in flat_text
     return False
+
+
+MD_LINK = re.compile(r"(?<!!)\[([^\]\n]+)\]\(([^)\s]+)\)")
+
+
+def fix_links(text: str, own_path: str, outputs: set[str]) -> str:
+    """Repair relative Markdown links between generated files.
+
+    A link that is wrong from this file but names a real output is rewritten.
+    A link to a file that is not part of the output becomes plain text.
+    """
+    folder = posixpath.dirname(own_path)
+
+    def repair(m: re.Match) -> str:
+        label, link = m.groups()
+        target, _, anchor = unquote(link).partition("#")
+        if not target or re.match(r"[a-z][a-z0-9+.-]*:|/", target, re.I):
+            return m.group(0)
+        if posixpath.normpath(posixpath.join(folder, target)) in outputs:
+            return m.group(0)
+        wanted = posixpath.normpath(target)
+        hits = [o for o in outputs if o == wanted] or [
+            o for o in outputs if posixpath.basename(o) == posixpath.basename(wanted)]
+        if len(hits) != 1:
+            return label
+        fixed = quote(posixpath.relpath(hits[0], folder or "."))
+        return f"[{label}]({fixed}{'#' + anchor if anchor else ''})"
+
+    # Leave fenced code blocks alone
+    return "".join(part if part.startswith("```") else MD_LINK.sub(repair, part)
+                   for part in re.split(r"(```.*?(?:```|\Z))", text, flags=re.S))
 
 
 def verify_file(

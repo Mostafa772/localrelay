@@ -78,6 +78,21 @@ def symbols(rel: str, text: str) -> list[str]:
     return out
 
 
+def top_level_names(syms: list[str]) -> list[str]:
+    """Public top-level names, e.g. ["Store", "load"] from ["class Store", "  def x(self)", "def load(path)"]."""
+    names = []
+    for s in syms:
+        if not s.startswith(" "):
+            name = s.split("(")[0].split()[-1]
+            if not name.startswith("_") and name not in names:
+                names.append(name)
+    return names
+
+
+def missing_names(names: list[str], text: str) -> list[str]:
+    return [n for n in names if not re.search(rf"(?<!\w){re.escape(n)}(?!\w)", text)]
+
+
 def build_outlines(input_dir: Path, files: list[str]) -> dict[str, list[str]]:
     found = {}
     for rel in files:
