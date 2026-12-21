@@ -167,6 +167,10 @@ class BudgetExceeded(RuntimeError):
     pass
 
 
+class AuthError(RuntimeError):
+    pass
+
+
 def chat(
     ep: Endpoint,
     system_prompt: str,
@@ -232,6 +236,12 @@ def chat(
         except urllib.error.HTTPError as exc:
             err_body = exc.read().decode("utf-8", errors="ignore")[:300]
             last_exc = RuntimeError(f"HTTP {exc.code} from {ep.name}/{ep.model}: {err_body}")
+            if exc.code in {401, 403} and not ep.is_local:
+                raise AuthError(
+                    f"{ep.name} rejected the API key (HTTP {exc.code}: {err_body}). "
+                    "Check that the key is real (not a placeholder), has no quotes or spaces, "
+                    "and is set in this same terminal."
+                ) from exc
             if exc.code in {408, 429, 500, 502, 503, 504} and attempt < attempts:
                 wait = 5 * attempt
                 print(f"  [retry {attempt}/{ep.retries}] {ep.name} HTTP {exc.code}, waiting {wait}s...", flush=True)

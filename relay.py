@@ -409,5 +409,19 @@ def main() -> int:
     return 0 if metrics["checks_failed"] == 0 else 2
 
 
+def cli(entry) -> int:
+    """Run an entry point, turning setup errors into one readable line."""
+    from llm import AuthError
+
+    try:
+        return entry()
+    except (AuthError, ValueError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print("Interrupted. Re-run with --resume to continue.", file=sys.stderr)
+        return 130
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(cli(main))

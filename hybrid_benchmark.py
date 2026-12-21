@@ -22,6 +22,7 @@ from relay import (
     SCRIPT_DIR,
     WorkerPool,
     add_common_args,
+    cli,
     create_plan,
     resolve_setup,
     run_plan,
@@ -118,4 +119,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(cli(main))
