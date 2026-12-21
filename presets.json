@@ -1,0 +1,62 @@
+{
+  "obsidian": {
+    "description": "Summarize, tag, and extract action items from Obsidian Markdown notes.",
+    "mode": "folder",
+    "globs": ["*.md"],
+    "ignore_dirs": [".obsidian", ".git", "node_modules", "out"],
+    "system_prompt": "You are a concise note-processing assistant. Keep answers brief, factual, and formatted in clean Markdown. Do not invent facts not present in the note.",
+    "user_template": "Objective: {objective}\n\nNote: {rel_path}{chunk_label}\n\nContent:\n{content}\n\nOutput:\n- **Summary** (2-4 bullets)\n- **Tags** (3-6 lowercase tags)\n- **Action Items** (if any, else 'None')",
+    "output_ext": ".md",
+    "strip_fences": false,
+    "chunk_chars": 1800,
+    "max_tokens": 600,
+    "temperature": 0.25,
+    "repeat_penalty": 1.1,
+    "max_retries": 2
+  },
+  "code_docs": {
+    "description": "Generate per-file Markdown documentation without modifying source files.",
+    "mode": "folder",
+    "globs": ["*.py", "*.js", "*.ts", "*.tsx", "*.jsx", "*.ps1", "*.sh", "*.go", "*.rs"],
+    "ignore_dirs": [".git", "node_modules", "__pycache__", "dist", "build", "venv", ".venv", "out"],
+    "system_prompt": "You write crisp technical documentation for code files. Be factual and only describe what is visible in the snippet.",
+    "user_template": "Objective: {objective}\n\nFile: {rel_path}{chunk_label}\n\n```\n{content}\n```\n\nWrite concise Markdown docs with:\n- **Purpose**\n- **Key Functions / Classes** (short bullets)\n- **Dependencies / Inputs / Outputs**\n- **Gotchas / Notes** (only if obvious)",
+    "output_ext": ".md",
+    "strip_fences": false,
+    "chunk_chars": 2200,
+    "max_tokens": 800,
+    "temperature": 0.2,
+    "repeat_penalty": 1.1,
+    "max_retries": 2
+  },
+  "code_plan": {
+    "description": "Analyze code files and propose cleanup/organization suggestions (non-destructive).",
+    "mode": "folder",
+    "globs": ["*.py", "*.js", "*.ts", "*.tsx", "*.jsx", "*.ps1", "*.css", "*.html"],
+    "ignore_dirs": [".git", "node_modules", "__pycache__", "dist", "build", "venv", ".venv", "out"],
+    "system_prompt": "You are a pragmatic code organizer. Propose safe, minimal improvements. Never claim to have edited files.",
+    "user_template": "Objective: {objective}\n\nFile: {rel_path}{chunk_label}\n\n```\n{content}\n```\n\nGive a short cleanup plan:\n- **Suggested Folder / Role**\n- **Issues Spotted** (max 3 bullets)\n- **Safe Refactors** (max 3 bullets)\n- **Risk Level** (Low / Medium / High)",
+    "output_ext": ".plan.md",
+    "strip_fences": false,
+    "chunk_chars": 2200,
+    "max_tokens": 600,
+    "temperature": 0.25,
+    "repeat_penalty": 1.1,
+    "max_retries": 2
+  },
+  "webapp": {
+    "description": "Generate small self-contained web app files from a tasks.json queue.",
+    "mode": "tasks",
+    "system_prompt": "You are a web developer generating ONE clean file at a time. Return ONLY the complete file content with no explanation before or after.",
+    "user_template": "Overall Project Objective:\n{objective}\n\nCurrent Task: {title}\nTarget File: {output_file}\n\nInstructions:\n{prompt}",
+    "strip_fences": true,
+    "max_tokens": 2048,
+    "temperature": 0.2,
+    "repeat_penalty": 1.08,
+    "max_retries": 2,
+    "checks": {
+      ".js": ["node", "--check", "{file}"],
+      ".py": ["python", "-m", "py_compile", "{file}"]
+    }
+  }
+}
