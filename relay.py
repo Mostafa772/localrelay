@@ -42,7 +42,7 @@ from llm import (
     log,
     strip_code_fences,
 )
-from outline import build_outlines, missing_names, related, render, top_level_names
+from outline import build_outlines, related, render
 from sources import batch_texts, describe_inputs, expand_plan, list_inputs, mark_private
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -81,7 +81,6 @@ For software: aim for a finished product, not a bare demo. Prefer robust techniq
 PLANNER_INPUT_RULES = """The user attached a folder. You see file names, sizes and, for code, an outline of class and function names. You do not see contents, so never guess what a file says.
 - 'for_each': list of glob patterns. The task runs once per matching input file, and that file's text is given to the worker (long files are split automatically). output_file must then contain {path} (full path), {stem} (path without extension) or {name} (file name), e.g. "summaries/{stem}.md".
 - 'inputs': exact paths of input files that ONE task needs to read together. Only for a few small files.
-- 'cover_symbols': true ONLY when the output must mention every top-level function and class of the code file it reads (documentation, API reference). Otherwise false.
 - To combine per-file results, add a task that depends_on the for_each task. It receives all of its outputs.
 - Input files are never changed. A rewritten version of a file is a new output file.
 - Tasks that read input files run on the local worker.
@@ -90,7 +89,7 @@ PLANNER_SCHEMA = """JSON schema:
 {
   "contract": {},
   "tasks": [
-    {"id": "t1", "title": "...", "output_file": "...", "worker": "local", "depends_on": [], "for_each": [], "inputs": [], "cover_symbols": false,
+    {"id": "t1", "title": "...", "output_file": "...", "worker": "local", "depends_on": [], "for_each": [], "inputs": [],
      "prompt": "...", "acceptance": ["..."], "must_contain": []}
   ]
 }"""
@@ -164,7 +163,6 @@ def validate_plan(plan: dict) -> None:
         t["prompt"] = str(t.get("prompt") or t["title"])
         for key in ("depends_on", "for_each", "inputs", "must_contain", "acceptance"):
             t[key] = _str_list(t.get(key))
-        t["cover_symbols"] = t.get("cover_symbols") is True
         if t["for_each"] and not any(k in out for k in ("{path}", "{stem}", "{name}")):
             raise ValueError(f"Task '{t['id']}' uses for_each, so output_file needs {{path}}, {{stem}} or {{name}}")
     for t in tasks:
@@ -360,11 +358,6 @@ def run_plan(
     def own_files(task: dict) -> list[str]:
         return ([task["source"]] if task.get("source") else []) + task["inputs"]
 
-    def names_to_cover(task: dict) -> list[str]:
-        if not task["cover_symbols"]:
-            return []
-        return [n for f in own_files(task) for n in top_level_names((outlines or {}).get(f, []))]
-
     def digest(ep: Endpoint, task: dict, texts: list[str], name: str) -> str:
         """Fit the material into one prompt. Long material is worked through in parts, then the notes are merged."""
         for _ in range(4):
@@ -376,16 +369,13 @@ def run_plan(
             parts = batch_texts(texts, chunk_chars)
             log(f"  {name}: long input, working through {len(parts)} parts", log_file)
             notes = []
-            cover = names_to_cover(task)
             for i, part in enumerate(parts, start=1):
-                absent = set(missing_names(cover, part))
-                here = [n for n in cover if n not in absent]
-                must_note = f"Include a note on each of these: {', '.join(here)}.\n" if here else ""
                 note, u = ask(ep, (
                     f"Final task (for later):\n{task['prompt']}\n\n"
                     f"This is part {i} of {len(parts)} of the material:\n{part}\n\n"
                     "Write short notes with everything in this part that the final task needs. "
-                    f"{must_note}Keep file names and exact facts. At most {chunk_chars // 4} characters."), f"{name} part {i}/{len(parts)}")
+                    "Go through it from start to end and do not skip any item. "
+                    f"Keep names and exact facts. At most {chunk_chars // 4} characters."), f"{name} part {i}/{len(parts)}")
                 if not note:
                     raise RuntimeError(f"empty response for part {i}")
                 notes.append(f"--- notes, part {i} ---\n{strip_code_fences(note)}")
@@ -394,7 +384,7 @@ def run_plan(
             texts = notes
         raise ValueError("input is too long to condense; try a larger --chunk-chars")
 
-    def generate(ep: Endpoint, prompt: str, out_path: Path, must: list[str], cover: list[str]) -> tuple[bool, list[str], list[str], dict]:
+    def generate(ep: Endpoint, prompt: str, out_path: Path, must: list[str]) -> tuple[bool, list[str], list[str], dict]:
         content, u = ask(ep, prompt, out_path.name)
         if not content:
             hint = " (all tokens went to reasoning; disable thinking on the server)" if u.get("has_reasoning") else ""
@@ -404,20 +394,16 @@ def run_plan(
             content = fix_links(content, out_path.relative_to(out_dir).as_posix(), outputs)
         out_path.write_text(content + "\n", encoding="utf-8")
         ok, errs, skipped = verify_file(out_path, out_dir, extra_checks, must)
-        left_out = missing_names(cover, content)
-        if left_out:
-            ok, errs = False, errs + ["Does not mention: " + ", ".join(left_out)]
         if u.get("finish_reason") == "length":
             ok, errs = False, errs + [f"Truncated output (hit max_tokens={max_tokens}); keep it shorter"]
         return ok, errs, skipped, u
 
-    def attempt_loop(ep: Endpoint, base: str, out_path: Path, attempts: int, tag: str, must: list[str],
-                     cover: list[str]):
+    def attempt_loop(ep: Endpoint, base: str, out_path: Path, attempts: int, tag: str, must: list[str]):
         prompt, ok, errs, skipped = base, False, ["not run"], []
         for a in range(1, attempts + 1):
             log(f"[{label}] {out_path.name} -> {tag} {ep.name} (attempt {a})", log_file)
             try:
-                ok, errs, skipped, u = generate(ep, prompt, out_path, must, cover)
+                ok, errs, skipped, u = generate(ep, prompt, out_path, must)
             except BudgetExceeded:
                 raise
             except Exception as exc:
@@ -486,7 +472,7 @@ def run_plan(
                 except Exception as exc:
                     log(f"  FAILED to read input for {out_path.name}: {exc}", log_file)
                     return False, [str(exc)[:300]], []
-            return attempt_loop(ep, prompt + extra, out_path, attempts, tag, must, names_to_cover(task))
+            return attempt_loop(ep, prompt + extra, out_path, attempts, tag, must)
 
         try:
             if worker == "local":

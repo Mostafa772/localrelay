@@ -107,7 +107,6 @@ Syntax checks alone let a broken app pass, so every task also carries:
 - **`must_contain`**: up to 4 exact snippets from the planner that wire files together (e.g. `timer.onTick(`, `<script src="app.js"`). A missing one fails the check, is fed back to the local model, then escalated. Matching ignores whitespace and quote style.
 - **`acceptance`**: short plain-language requirements shown to the worker and the reviewer.
 - **Full dependency files**: small dependencies are passed to the local model in full, not just as a summary, so it uses the exact API.
-- **Nothing left out**: for documentation of code, every top-level function and class in the outline has to be mentioned. If one is missing, the worker is told which and tries again.
 - **Links**: relative links between generated Markdown files are repaired automatically.
 - **Final review**: after all files pass, one cloud call sees the whole project, fixes cross-file bugs and adds polish. Changed files are re-checked and reverted if they break a check. It adds noticeably to cloud tokens because it reads every file; skip it with `--no-review`. The benchmark runs it on both sides.
 

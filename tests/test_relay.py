@@ -136,25 +136,23 @@ class RelayTest(unittest.TestCase):
             self.assertEqual(outline.symbols(name, text), want, name)
         self.assertIn("1 more code files", outline.render({"a.py": ["def a()"], "b.py": ["x" * 99]}, 50))
 
-    def test_docs_must_cover_every_symbol(self):
+    def test_combining_sees_source_names_and_links_are_repaired(self):
         code = self.tmp / "code"
         code.mkdir()
         filler = "".join(f"    x = {i}  # {'y' * 60}\n" for i in range(100))
         (code / "utils.py").write_text(f"def first():\n{filler}\ndef second():\n    pass\ndef _hidden():\n    pass\n")
         plan = {"tasks": [
-            {"id": "d", "for_each": ["*.py"], "output_file": "docs/{path}.md", "prompt": "Document.", "cover_symbols": True},
+            {"id": "d", "for_each": ["*.py"], "output_file": "docs/{path}.md", "prompt": "Document."},
             {"id": "o", "depends_on": ["d"], "output_file": "docs/overview.md", "prompt": "Overview."}]}
 
         def reply(p):
             if "overview.md" in p.splitlines()[0]:
                 return "See [utils](docs/utils.py.md) and [gone](nope.md)."
-            return "first and second" if "Does not mention: second" in p else "first only"
+            return "docs"
 
         cloud, local = self.serve(lambda p: json.dumps(plan)), self.serve(reply)
         r = self.run_relay(cloud, local, "--input", str(code))
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn("CHECK FAILED utils.py.md: Does not mention: second\n", r.stdout)
-        self.assertTrue(any("part 2 of" in p and "note on each of these: second." in p for p in local.prompts))
         overview = [p for p in local.prompts if "Target file: docs/overview.md" in p][0]
         self.assertIn("def second()", overview)
         self.assertEqual((self.tmp / "out/docs/overview.md").read_text().strip(), "See [utils](utils.py.md) and gone.")
