@@ -73,7 +73,9 @@ def create_plan(objective: str, cloud: Endpoint, usage: Usage, log_file: Path, w
         "- Aim for a finished product, not a bare demo: clear visual states (e.g. running/paused), "
         "feedback when something completes, keyboard shortcuts where natural, responsive layout, basic accessibility.\n"
         "- For each task give 'must_contain': 2-4 exact code snippets the file MUST contain to work with the other files "
-        "(e.g. a function call that wires two files together, an element ID, a script tag). Literal text only, no regex.\n"
+        "(e.g. a function call that wires two files together, an element ID, a script tag). Literal text only, no regex. "
+        "Each snippet must be valid code in THAT file's language: in JS reference an element as getElementById('x'), "
+        "never id=\"x\"; avoid snippets with several equally valid spellings.\n"
         "- For each task give 'acceptance': 2-4 short plain-language requirements.\n"
         "- output_file must be a relative path inside the project.\n\n"
         "JSON schema:\n"
@@ -417,7 +419,9 @@ def review_bundle(
         return result
 
     reqs = "\n".join(
-        f"- {rel}: " + "; ".join(t.get("acceptance") or ["(none)"]) for rel, t in tasks.items()
+        f"- {rel}: " + "; ".join(t.get("acceptance") or ["(none)"])
+        + (f" | must keep these exact snippets: {t['must_contain']}" if t.get("must_contain") else "")
+        for rel, t in tasks.items()
     )
     bundle = "\n\n".join(f"=== FILE: {rel} ===\n{text.rstrip()}\n=== END FILE ===" for rel, text in files.items())
     system = (
@@ -449,8 +453,9 @@ def review_bundle(
         result["skipped"] = f"review call failed: {exc}"
         log(f"[{label}] {result['skipped']}", log_file)
         return result
+    log(f"[{label}] review tokens: in={u.get('prompt_tokens', 0)} out={u.get('completion_tokens', 0)}", log_file)
     if u.get("finish_reason") == "length":
-        log(f"[{label}] warning: review output was truncated; only complete files are applied", log_file)
+        log(f"[{label}] warning: review output was truncated; only complete blocks are applied", log_file)
 
     new_texts: dict[str, str] = {}
     for rel, new_text in FILE_BLOCK.findall(raw):

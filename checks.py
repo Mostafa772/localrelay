@@ -94,6 +94,20 @@ def _norm(s: str) -> str:
     return re.sub(r"\s+", "", s).replace("'", '"').replace("`", '"')
 
 
+ID_SNIPPET = re.compile(r"""^\s*id\s*=\s*["']([^"']+)["']\s*$""")
+
+
+def _snippet_present(snippet: str, flat_text: str, is_html: bool) -> bool:
+    """Literal match, except an HTML id="x" asked of a non-HTML file also accepts a JS/CSS reference to x."""
+    if _norm(snippet) in flat_text:
+        return True
+    m = ID_SNIPPET.match(snippet)
+    if m and not is_html:
+        ident = m.group(1)
+        return f'"{ident}"' in flat_text or f"#{ident}" in flat_text
+    return False
+
+
 def verify_file(
     path: Path,
     out_dir: Path,
@@ -115,7 +129,8 @@ def verify_file(
 
     if must_contain:
         flat = _norm(text)
-        missing = [m for m in must_contain if _norm(m) not in flat]
+        is_html = path.suffix.lower() in {".html", ".htm"}
+        missing = [m for m in must_contain if not _snippet_present(m, flat, is_html)]
         if missing:
             errors.append("Missing required code: " + "; ".join(missing))
 
